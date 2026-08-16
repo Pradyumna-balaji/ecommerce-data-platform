@@ -1,0 +1,10 @@
+pyspark==3.5.1
+apache-airflow==2.8.1
+psycopg2-binary==2.9.9
+pandas==2.1.4
+python-dotenv==1.0.0
+boto3==1.34.34
+kafka-python==2.0.2
+great-expectations==0.18.8
+sqlalchemy==2.0.25
+pyarrow==14.0.2
