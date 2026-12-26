@@ -8,12 +8,14 @@ import random
 from datetime import datetime, timedelta
 import pandas as pd
 from faker import Faker
+from pathlib import Path
 
 fake = Faker("en_IN")
 random.seed(42)
 Faker.seed(42)
 
-OUTPUT_DIR = "data/raw"
+PROJECT_DIR = Path(__file__).resolve().parents[1]
+OUTPUT_DIR = PROJECT_DIR / "data" / "raw"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 NUM_CUSTOMERS = 500

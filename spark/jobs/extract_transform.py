@@ -6,6 +6,7 @@ then loads into PostgreSQL staging + curated layers.
 
 import os
 from datetime import datetime
+import psycopg2
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import *
@@ -124,6 +125,33 @@ def write_to_postgres(df, table: str, mode: str = "overwrite"):
     )
     print(f"Loaded {df.count()} rows → {table}")
 
+def read_from_postgres(table: str):
+    return (
+        SparkSession.active()
+        .read.format("jdbc")
+        .option("url", JDBC_URL)
+        .option("dbtable", table)
+        .option("user", JDBC_USER)
+        .option("password", JDBC_PASSWORD)
+        .option("driver", "org.postgresql.Driver")
+        .load()
+    )
+
+def truncate_curated_tables():
+    with psycopg2.connect(
+        host=os.getenv("POSTGRES_HOST", "localhost"),
+        port=int(os.getenv("POSTGRES_PORT", "5432")),
+        dbname=os.getenv("POSTGRES_DB", "ecommerce_dw"),
+        user=JDBC_USER,
+        password=JDBC_PASSWORD,
+    ) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "TRUNCATE TABLE curated.fact_order_items, "
+                "curated.fact_orders, curated.dim_customer, "
+                "curated.dim_product CASCADE"
+            )
+
 # -------------------------------------------------
 # Main Pipeline
 # -------------------------------------------------
@@ -158,19 +186,75 @@ def main():
     write_to_postgres(items,     "staging.order_items","overwrite")
 
     # 5. Build Curated Dimensions (simplified SCD Type 1)
+    truncate_curated_tables()
     dim_customer = customers.select(
         "customer_id",
         F.col("full_name"),
         "email", "phone", "city", "state", "country", "signup_date"
     )
-    write_to_postgres(dim_customer, "curated.dim_customer", "overwrite")
+    write_to_postgres(dim_customer, "curated.dim_customer", "append")
 
     dim_product = products.select(
         "product_id", "product_name", "category", "subcategory", "brand",
         F.col("price").alias("current_price"),
         F.col("cost").alias("current_cost")
     )
-    write_to_postgres(dim_product, "curated.dim_product", "overwrite")
+    write_to_postgres(dim_product, "curated.dim_product", "append")
+
+    # 6. Build fact tables after dimensions have generated surrogate keys.
+    customer_keys = read_from_postgres("curated.dim_customer").select("customer_sk", "customer_id")
+    product_keys = read_from_postgres("curated.dim_product").select("product_sk", "product_id")
+
+    fact_orders = (
+        orders.select(
+            "order_id",
+            "customer_id",
+            "order_date",
+            "status",
+            "payment_method",
+            "total_amount",
+        )
+        .join(customer_keys, "customer_id", "left")
+        .withColumn(
+            "order_date_sk",
+            F.date_format("order_date", "yyyyMMdd").cast("int"),
+        )
+        .select(
+            "order_id",
+            "customer_sk",
+            "order_date_sk",
+            F.col("order_date").alias("order_timestamp"),
+            "status",
+            "payment_method",
+            "total_amount",
+        )
+    )
+    write_to_postgres(fact_orders, "curated.fact_orders", "append")
+
+    order_keys = read_from_postgres("curated.fact_orders").select("order_sk", "order_id")
+    fact_order_items = (
+        items.select(
+            "order_item_id",
+            "order_id",
+            "product_id",
+            "quantity",
+            "unit_price",
+            "discount",
+            "net_amount",
+        )
+        .join(order_keys, "order_id", "left")
+        .join(product_keys, "product_id", "left")
+        .select(
+            "order_item_id",
+            "order_sk",
+            "product_sk",
+            "quantity",
+            "unit_price",
+            F.col("discount").alias("discount_amount"),
+            "net_amount",
+        )
+    )
+    write_to_postgres(fact_order_items, "curated.fact_order_items", "append")
 
     print(f"[{datetime.now()}] ETL completed successfully.")
     spark.stop()

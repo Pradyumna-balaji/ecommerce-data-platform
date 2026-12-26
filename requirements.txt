@@ -8,3 +8,4 @@ kafka-python==2.0.2
 great-expectations==0.18.8
 sqlalchemy==2.0.25
 pyarrow==14.0.2
+Faker==24.14.1
